@@ -5,6 +5,7 @@
 	imports = [
 		./hardware-configuration.nix
 		./modules/proxychains.nix
+		./modules/agent-proxy
 
 		# ./modules/gaming.nix
 
