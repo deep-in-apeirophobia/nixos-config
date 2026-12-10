@@ -1,10 +1,76 @@
-{ config, pkgs, inputs, system, ... }:
+{ config, pkgs, lib, inputs, system, ... }:
+let
+	# Lists the keyboard's layouts in wofi and switches to the one picked.
+	layoutPicker = pkgs.writeShellApplication {
+		name = "hypr-layout-wofi";
+		runtimeInputs = with pkgs; [ gawk jq hyprland wofi ];
+		text = ''
+			rules="${pkgs.xkeyboard_config}/share/X11/xkb/rules/evdev.lst"
+
+			# Every keyboard gets the same kb_layout list, so read it off the one
+			# waybar shows.
+			keyboard=$(hyprctl devices -j | jq -c '(.keyboards | map(select(.main)) | first) // .keyboards[0]')
+			IFS=, read -ra layouts <<< "$(jq -r .layout <<< "$keyboard")"
+			IFS=, read -ra variants <<< "$(jq -r .variant <<< "$keyboard")"
+			active=$(jq -r .active_layout_index <<< "$keyboard")
+
+			# Human-readable name from xkeyboard-config, e.g. "ir" is "Persian"
+			# and the "dvorak" variant of "us" is "English (Dvorak)".
+			describe() {
+				awk -v layout="$1" -v variant="$2" '
+					/^! / { section = $2; next }
+					section == "layout" && variant == "" && $1 == layout ||
+					section == "variant" && variant != "" && $1 == variant && $2 == layout ":" {
+						sub(/^ *[^ ]+ +/, "")
+						if (variant != "") sub(/^[^ ]+ +/, "")
+						print
+						exit
+					}
+				' "$rules"
+			}
+
+			entries=()
+			for i in "''${!layouts[@]}"; do
+				layout=''${layouts[i]}
+				variant=''${variants[i]:-}
+				code=$layout''${variant:+/$variant}
+				name=$(describe "$layout" "$variant")
+				entry="''${name:-$code} · $code"
+				if [[ $i == "$active" ]]; then
+					entry+=" ✓"
+				fi
+				entries+=("$entry")
+			done
+
+			# Wofi exits non-zero when the picker is dismissed.
+			selected=$(printf '%s\n' "''${entries[@]}" | wofi \
+				--dmenu \
+				--prompt "Keyboard layout" \
+				--insensitive \
+				--cache-file /dev/null \
+				--lines $(( ''${#entries[@]} + 1 ))) || exit 0
+
+			for i in "''${!entries[@]}"; do
+				if [[ ''${entries[i]} == "$selected" ]]; then
+					hyprctl switchxkblayout all "$i" > /dev/null
+					exit 0
+				fi
+			done
+		'';
+	};
+in
 {
 	programs.waybar = {
 		enable = true;
 		# Upstream master: 0.15.0 can't switch workspaces under the Lua Hyprland
 		# config (see the waybar input in flake.nix).
-		package = inputs.waybar.packages.${system}.waybar;
+		# Tests are off because the SleeperThread stress test has a 5s alarm
+		# and times out when the machine is busy with a big rebuild. runTests
+		# lives on the nixpkgs waybar that upstream's package wraps; it also
+		# drops -Dtests, which a bare doCheck = false leaves without catch2.
+		package = inputs.waybar.packages.${system}.waybar.override (old: {
+			waybar = old.waybar.override { runTests = false; };
+		});
 		settings = {
 			mainBar = {
 				# layer = "overlay";
@@ -17,6 +83,7 @@
 				modules-left = [ "hyprland/workspaces" ];
 				modules-center = [ "clock" ];
 				modules-right = [
+					"hyprland/language"
 					"keyboard-state"
 					"pulseaudio"
 					"backlight" 
@@ -46,6 +113,11 @@
 				# 	max-length = 60;
 				# };
 
+				"hyprland/language" = {
+					format = "󰌌 {short}";
+					on-click = lib.getExe layoutPicker;
+				};
+
 				keyboard-state = {
 					numlock = true;
 					capslock = true;
@@ -63,7 +135,11 @@
 				};
 
 				backlight = {
-					scroll-step = 5;
+					# A touchpad swipe arrives as many small smooth-scroll
+					# events, and with no threshold each one runs brightnessctl,
+					# so one swipe slams brightness to 0% or 100%. Accumulate
+					# about 4 mm of finger travel (3 mouse wheel notches) per step.
+					smooth-scrolling-threshold = 4;
 					on-scroll-up = "${pkgs.brightnessctl}/bin/brightnessctl set +5%";
 					on-scroll-down = "${pkgs.brightnessctl}/bin/brightnessctl set 5%-";
 					format = "{percent}% {icon}";
@@ -131,6 +207,7 @@
 }
 
 #clock,
+#language,
 #battery,
 #cpu,
 #memory,
@@ -389,6 +466,11 @@ window#waybar:hover {
 
 #backlight {
     color: #90b1b1;
+}
+
+#language {
+    color: #2bdfba;
+    font-weight: bolder;
 }
 
 #network{

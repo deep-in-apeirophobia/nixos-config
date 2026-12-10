@@ -28,6 +28,7 @@
           font_color = "rgb(202, 211, 245)";
           inner_color = "rgb(91, 96, 120)";
           outer_color = "rgb(24, 25, 38)";
+          capslock_color = "rgb(245, 169, 127)";
           outline_thickness = 2;
           placeholder_text = ''<span foreground="##cad3f5">Password...</span>'';
           shadow_passes = 3;
@@ -42,6 +43,29 @@
           font_size = 25;
           font_family = "JetBrainsMono Nerd Font";
           position = "0, -140";
+          halign = "center";
+          valign = "center";
+        }
+        {
+          monitor = "";
+          text = "$LAYOUT";
+          color = "rgb(165, 173, 203)";
+          font_size = 14;
+          font_family = "JetBrainsMono Nerd Font";
+          position = "0, -180";
+          halign = "center";
+          valign = "center";
+        }
+        {
+          # hyprlock has no caps lock variable (only capslock_color on the
+          # input field), so poll the keyboard LEDs, which Hyprland keeps in
+          # sync with the lock state.
+          monitor = "";
+          text = "cmd[update:250] ${pkgs.gnugrep}/bin/grep -qsx 1 /sys/class/leds/*::capslock/brightness && echo 'Caps Lock'";
+          color = "rgb(245, 169, 127)";
+          font_size = 14;
+          font_family = "JetBrainsMono Nerd Font";
+          position = "0, -210";
           halign = "center";
           valign = "center";
         }
