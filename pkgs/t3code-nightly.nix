@@ -7,7 +7,7 @@
 # back a sha256 digest per asset, which is what lets this stay pure without a
 # vendored hash to bump by hand: `nix flake update` re-locks the JSON and the
 # version, URL and hash all move together.
-{ lib, appimageTools, fetchurl, releases }:
+{ lib, appimageTools, fetchurl, makeWrapper, releases }:
 
 let
 	pname = "t3code";
@@ -53,6 +53,13 @@ appimageTools.wrapType2 {
 		substituteInPlace $out/share/applications/${pname}.desktop \
 			--replace-fail 'Exec=AppRun' 'Exec=${pname}'
 		cp -r ${contents}/usr/share/icons $out/share/icons
+
+		# Electron only picks a keyring backend for desktops it recognises, and
+		# Hyprland is not one of them: without this it falls back to the
+		# unencrypted `basic_text` store even with gnome-keyring running.
+		source "${makeWrapper}/nix-support/setup-hook"
+		wrapProgram $out/bin/${pname} \
+			--add-flags "--password-store=gnome-libsecret"
 	'';
 
 	meta = {

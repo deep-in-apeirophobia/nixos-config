@@ -193,10 +193,21 @@
 		config.hyprland = {
 			default = [ "hyprland" "gtk" ];
 			"org.freedesktop.impl.portal.FileChooser" = [ "gtk" ];
+			"org.freedesktop.impl.portal.Secret" = [ "gnome-keyring" ];
 		};
 	};
 	programs.hyprland.enable = true;
 	programs.dconf.enable = true;
+
+	# Secret Service (org.freedesktop.secrets) for libsecret clients. There is
+	# no display manager: Hyprland is started from a TTY, so the `login` PAM
+	# service is the one that unlocks the keyring with the login password.
+	services.gnome.gnome-keyring.enable = true;
+	security.pam.services.login.enableGnomeKeyring = true;
+	programs.seahorse.enable = true;
+	# Enabling the keyring also turns on GCR's SSH agent, which would compete
+	# with gpg-agent (programs.gnupg.agent.enableSSHSupport) for SSH_AUTH_SOCK.
+	services.gnome.gcr-ssh-agent.enable = false;
 
 	fonts.packages = with pkgs; [
 		# vazir-fonts # persian
