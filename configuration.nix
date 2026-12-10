@@ -184,8 +184,10 @@
 
 	xdg.portal = {
 		enable = true;
+		# programs.hyprland adds its own xdg-desktop-portal-hyprland, built
+		# against the module's Hyprland. Listing pkgs' copy as well puts two
+		# different builds of the same user unit into the system.
 		extraPortals = with pkgs; [
-			xdg-desktop-portal-hyprland
 			xdg-desktop-portal-gtk
 		];
 		config.hyprland = {
@@ -347,6 +349,10 @@
 	#   trustedInterfaces = [ config.services.tailscale.interfaceName ];
   #   allowedUDPPorts = [ config.services.tailscale.port ];
 	# };
+
+	security.pki.caCertificateBlacklist = [
+		"Comodo AAA Services root"
+	];
 
 	system.stateVersion = "25.11";
 }
