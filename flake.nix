@@ -33,14 +33,6 @@
 			flake = false;
 		};
 
-		# The newest t3 code nightly is resolved out of this releases listing at
-		# eval time -- upstream ships no rolling nightly tag or URL. Moving to a
-		# newer nightly is `nix flake update t3code-releases`.
-		t3code-releases = {
-			url = "file+https://api.github.com/repos/pingdotgg/t3code/releases";
-			flake = false;
-		};
-
 		codex-cli-nix.url = "github:sadjow/codex-cli-nix";
 
 		# nixpkgs still ships waybar 0.15.0, whose hyprland/workspaces module
@@ -65,9 +57,7 @@
 							programs.appimage.enable = true;
 							programs.appimage.binfmt = true;
 							environment.systemPackages = [
-								(pkgs.callPackage ./pkgs/t3code-nightly.nix {
-									releases = inputs.t3code-releases;
-								})
+								(pkgs.callPackage ./pkgs/t3code-nightly.nix { })
 							];
 						})
 						# ./modules/nixos/common.nix
