@@ -4,6 +4,7 @@
 
 	imports = [
 		./hardware-configuration.nix
+		./modules/cuda-cache.nix
 		./modules/proxychains.nix
 		./modules/agent-proxy
 
