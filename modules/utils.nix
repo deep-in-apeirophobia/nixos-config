@@ -23,6 +23,8 @@
 		tree
 		btop
 		htop
+		dnsutils
+		sqlite
 
 		# sound, display, settings
 		wireplumber

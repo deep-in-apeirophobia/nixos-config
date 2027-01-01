@@ -35,6 +35,11 @@
 
 		codex-cli-nix.url = "github:sadjow/codex-cli-nix";
 
+		silkroad = {
+			url = "github:deep-in-apeirophobia/silkroad";
+			inputs.nixpkgs.follows = "nixpkgs";
+		};
+
 		# nixpkgs still ships waybar 0.15.0, whose hyprland/workspaces module
 		# sends legacy `dispatch workspace N` and so breaks under Hyprland's Lua
 		# config. Upstream master speaks the Lua dispatch protocol. Drop this
