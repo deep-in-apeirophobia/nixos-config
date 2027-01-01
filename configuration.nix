@@ -279,7 +279,6 @@
 		virtiofsd
 		libvirt
 		dnsmasq
-		bridge-utils
 
 		vlc
 
