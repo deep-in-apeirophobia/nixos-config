@@ -32,8 +32,9 @@
 		stalled-download-timeout = 90;
 
 		# Retry settings
-		max-jobs = "auto";
-		cores = 0;                   # Use all cores
+		# "auto" and 0 allowed 16 builds of 16 threads each.
+		max-jobs = 4;
+		cores = 8;
 
 		# Download settings
 		http-connections = 4;        # Reduce parallel connections if unstable
@@ -71,8 +72,19 @@
 	systemd.services.nix-daemon.serviceConfig = {
 		LimitNOFILE = 65536;
 		TimeoutStartSec = "infinity";
+		Slice = "nixbuild.slice";
 	};
 	###################
+
+	# Builds run inside nix-daemon's cgroup. Give them their own slice so that a
+	# big compile yields the CPU to the desktop and to running agents, and runs
+	# out of memory on its own: the kernel then kills a compiler, not an agent.
+	# The swap limit matters too, or a build could fill swap for everyone.
+	systemd.slices.nixbuild.sliceConfig = {
+		CPUWeight = 20;
+		MemoryMax = "60%";
+		MemorySwapMax = "8G";
+	};
 
 	# boot.loader.grub.enable = true;
 	# boot.loader.grub.useOSProber = true;
