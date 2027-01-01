@@ -17,7 +17,7 @@ let
 
 	tools = pkgs.buildEnv {
 		name = "agent-screen-tools";
-		paths = with pkgs; [ sway-unwrapped xwayland wayvnc tigervnc grim slurp wtype dbus systemd coreutils ];
+		paths = with pkgs; [ sway-unwrapped xwayland wayvnc tigervnc grim slurp wtype bash dbus systemd coreutils ];
 		pathsToLink = [ "/bin" ];
 		ignoreCollisions = true;
 	};
@@ -39,13 +39,21 @@ in
 	home.file.".agents/skills/agent-screen".source = ./skill;
 	home.file.".claude/skills/agent-screen".source = ./skill;
 
-	# Memory for the apps on the screens: each screen's (the first file covers
-	# every agentscreenapps-NAME.slice), then all of them together. The
-	# compositors are in other slices, so a full screen stays usable.
-	xdg.configFile."systemd/user/agentscreenapps-.slice.d/memory.conf".text = ''
+	# Each screen has two slices, agentscreen-NAME for the compositor and
+	# agentscreenapps-NAME for its apps; the files below apply to every NAME, and
+	# empty slices go away. The memory caps, per screen and then in total, are on
+	# the apps only, so a full screen stays usable.
+	xdg.configFile."systemd/user/agentscreenapps-.slice.d/screen.conf".text = ''
+		[Unit]
+		StopWhenUnneeded=yes
+
 		[Slice]
 		MemoryMax=4G
 		MemorySwapMax=512M
+	'';
+	xdg.configFile."systemd/user/agentscreen-.slice.d/screen.conf".text = ''
+		[Unit]
+		StopWhenUnneeded=yes
 	'';
 	xdg.configFile."systemd/user/agentscreenapps.slice".text = ''
 		[Unit]

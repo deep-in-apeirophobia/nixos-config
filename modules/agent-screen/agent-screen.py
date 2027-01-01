@@ -15,7 +15,7 @@ The screen belongs to the agent session in the environment. It stops IDLE
 seconds after its last use. It uses the NVIDIA card on the charger and the AMD one
 on battery (AGENT_SCREEN_GPU=amd|nvidia to choose). There is no daemon: each screen is one systemd unit.
 """
-import getpass, glob, json, os, re, secrets, shutil, socket, struct, subprocess, sys, threading, time
+import contextlib, fcntl, getpass, glob, json, os, re, secrets, shutil, signal, socket, struct, subprocess, sys, threading, time
 
 # Nix fills these in.
 BIN = "@tools@/bin"
@@ -27,6 +27,7 @@ ROOT = f"{RUN}/agent-screens"
 IDLE = int(os.environ.get("AGENT_SCREEN_IDLE", 1800))
 SIZE = (1440, 900)
 REAL = ["DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "HYPRLAND_CMD"]
+SESSION = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
 GL = "/run/opengl-driver/share"
 AMD = {  # Mesa only. Loading NVIDIA's EGL would wake the discrete GPU for each screen.
     "__EGL_VENDOR_LIBRARY_FILENAMES": f"{GL}/glvnd/egl_vendor.d/50_mesa.json",
@@ -67,7 +68,8 @@ def wanted_gpu():
 
 
 def gpu(n, field=0):
-    """The GPU this screen runs on, which its apps must use too. Field 1 is the one that was wanted."""
+    """The GPU this screen runs on, which its apps must use too. Field 1 is the one that was
+    wanted, field 2 says whether the charger or the caller chose it."""
     with open(f"{folder(n)}/gpu") as f:
         return f.read().split()[field]
 
@@ -81,7 +83,8 @@ def has_apps(n):
 def name():
     for var in ("AGENT_SCREEN", "OPENCODE_SESSION_ID", "CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID"):
         if os.environ.get(var):
-            return re.sub(r"[^A-Za-z0-9]", "", os.environ[var])[-16:]
+            n = re.sub(r"[^A-Za-z0-9]", "", os.environ[var])[-16:]
+            return n or sys.exit(f"agent-screen: {var} needs a letter or a digit")
     sys.exit("agent-screen: no agent session in the environment (set AGENT_SCREEN)")
 
 
@@ -89,58 +92,78 @@ def folder(n):
     return f"{ROOT}/{n}"
 
 
-def first(pattern):
-    return next(iter(sorted(p for p in glob.glob(pattern) if not p.endswith(".lock"))), None)
-
-
 def alive(n):
     return subprocess.run([f"{BIN}/systemctl", "--user", "-q", "is-active", f"agentscreen-{n}.service"]).returncode == 0
 
 
-def unit(n, suffix, *argv, props=(), env=None, cwd=None, options=()):
-    env = env or {}
-    return subprocess.run([f"{BIN}/systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no",
-                    f"--unit=agentscreen-{n}{suffix}", f"--slice={'agentscreenapps' if '-app-' in suffix else 'agentscreen'}-{n}.slice",
-                    "-p", "UnsetEnvironment=" + " ".join(v for v in REAL if v not in env),
-                    *[x for p in props for x in ("-p", p)],
-                    *[x for k, v in env.items() for x in ("-E", f"{k}={v}")],
-                    *([f"--working-directory={cwd}"] if cwd else []), *options,
-                    "--", AGENT_NET, *argv], check="--wait" not in options).returncode
+def unit(n, suffix, *argv, env, props=(), cwd=None, options=()):
+    """Starts a unit, and returns the systemd-run process."""
+    if suffix != ".service":  # goes when the compositor does, however that ends
+        props = [*props, f"BindsTo=agentscreen-{n}.service", f"After=agentscreen-{n}.service"]
+    # systemd-run copies the values from its own environment, which keeps them out of `ps`.
+    # It needs the real session itself, so those two are spelled out.
+    session = {k: v for k, v in os.environ.items() if k in SESSION}
+    return subprocess.Popen(
+        [f"{BIN}/systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no",
+         f"--unit=agentscreen-{n}{suffix}", f"--slice={'agentscreenapps' if '-app-' in suffix else 'agentscreen'}-{n}.slice",
+         "-p", "UnsetEnvironment=" + " ".join(v for v in REAL if v not in env),
+         *[x for p in props for x in ("-p", p)],
+         *[x for k, v in env.items() for x in ("-E", f"{k}={v}" if k in SESSION else k)],
+         *([f"--working-directory={cwd}"] if cwd else []), *options,
+         "--", AGENT_NET, *argv], env={**env, **session})
+
+
+def started(process):
+    if process.wait():
+        sys.exit("agent-screen: systemd-run failed")
+
+
+@contextlib.contextmanager
+def lock():
+    """Agents run commands in parallel, and only one of them may start or stop a screen."""
+    os.makedirs(ROOT, mode=0o700, exist_ok=True)
+    with open(f"{ROOT}/lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
 
 
 def up(n):
-    """Starts the screen if it is not there, and renews its lease."""
-    want = wanted_gpu()
-    if os.path.exists(f"{folder(n)}/ready") and alive(n):
-        if gpu(n, 1) == want or has_apps(n):  # open apps cannot change GPU, so they keep their screen
-            return os.utime(f"{folder(n)}/ready")
-        down(n)
-    # NVIDIA fails between a driver update and the next reboot. AMD still works then.
-    if not start(n, want, want) and not (want == "nvidia" and start(n, "amd", want)):
-        sys.exit("agent-screen: the screen did not start")
+    """Starts the screen if it is not there, and renews its lease. True if it started one."""
+    want, chosen = wanted_gpu(), "AGENT_SCREEN_GPU" in os.environ
+    with lock():
+        if os.path.exists(f"{folder(n)}/ready") and alive(n):
+            keep = gpu(n, 1) == want or (gpu(n, 2) == "caller" and not chosen)
+            if keep or has_apps(n):  # open apps cannot change GPU, so they keep their screen
+                os.utime(f"{folder(n)}/ready")
+                return False
+            down(n)
+        # NVIDIA fails between a driver update and the next reboot. AMD still works then.
+        by = "caller" if chosen else "charger"
+        if not start(n, want, want, by) and not (want == "nvidia" and start(n, "amd", want, by)):
+            sys.exit("agent-screen: the screen did not start")
+        return True
 
 
 def down(n):
-    subprocess.run([f"{BIN}/systemctl", "--user", "stop", f"agentscreen-{n}.service", f"agentscreen-{n}.slice", f"agentscreenapps-{n}.slice"], stderr=subprocess.DEVNULL)
+    """Everything else on the screen is bound to this unit, and stops first."""
+    stop(f"agentscreen-{n}.service")
 
 
-def start(n, card, want):
+def start(n, card, want, by):
     d = folder(n)
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d, mode=0o700)
     with open(f"{d}/gpu", "w") as f:
-        f.write(f"{card} {want}")
+        f.write(f"{card} {want} {by}")
     with open(f"{d}/cwd", "w") as f:
         f.write(os.getcwd())
-    unit(n, ".service", f"{BIN}/dbus-run-session", f"--config-file={BUS_CONF}", "--", f"{BIN}/sway",
+    started(unit(n, ".service", f"{BIN}/dbus-run-session", f"--config-file={BUS_CONF}", "--", f"{BIN}/sway",
          *(["--unsupported-gpu"] if card == "nvidia" else []), "-c", SWAY_CONF,
-         # The slice goes with the compositor: every app on the screen stops too.
-         props=[f"ExecStopPost=-{BIN}/systemctl --user stop --no-block agentscreen-{n}.slice agentscreenapps-{n}.slice",
-                f"ExecStopPost=-{BIN}/rm -rf {d}"],
+         props=[f"ExecStopPost=-{BIN}/rm -rf {d}"],
          env={"XDG_RUNTIME_DIR": d, "PATH": f"{BIN}:/etc/profiles/per-user/{getpass.getuser()}/bin:/run/current-system/sw/bin", "WLR_BACKENDS": "headless", "WLR_RENDERER": "gles2",  # fail, not software rendering
               "WLR_LIBINPUT_NO_DEVICES": "1", "XDG_SESSION_TYPE": "wayland",
               "XDG_CURRENT_DESKTOP": "sway", "AGENT_SCREEN": n, "AGENT_SCREEN_IDLE": str(IDLE),
-              "AGENT_SCREEN_HELPER": f"{sys.executable} {os.path.realpath(__file__)} helper", **gpu_env(card)})
+              "AGENT_SCREEN_HELPER": f"{sys.executable} {os.path.realpath(__file__)} helper", **gpu_env(card)}))
     for _ in range(200):
         if os.path.exists(f"{d}/ready"):
             return True
@@ -174,8 +197,9 @@ def pointer(n, *req):
     with socket.socket(socket.AF_UNIX) as s:
         s.connect(f"{folder(n)}/input.sock")
         s.sendall(json.dumps(req).encode() + b"\n")
-        if s.makefile().readline().strip() != "ok":
-            sys.exit("agent-screen: input failed")
+        reply = s.makefile().readline().strip()
+        if reply != "ok":
+            sys.exit(f"agent-screen: input failed: {reply}")
 
 
 class Pointer:
@@ -236,7 +260,13 @@ class Pointer:
 
 def helper():
     """Runs inside the screen: holds the pointer, and ends the screen when it is unused."""
-    d = os.environ["XDG_RUNTIME_DIR"]
+    try:
+        serve(os.environ["XDG_RUNTIME_DIR"])
+    finally:  # without this process there is no input and no expiry, so the screen goes too
+        subprocess.run([f"{BIN}/swaymsg", "exit"])
+
+
+def serve(d):
     p = Pointer()
     # Same for the keyboard: without one that stays, an app misses the first key of each wtype. Sleeps 24 days.
     subprocess.Popen([f"{BIN}/wtype", "-s", "2000000000"])
@@ -248,28 +278,29 @@ def helper():
     server.bind(f"{d}/input.sock")
     server.listen()
     open(f"{d}/ready", "w").close()
-    server.settimeout(min(30, IDLE / 4))
     while True:
+        server.settimeout(min(30, IDLE / 4))
         try:
             conn, _ = server.accept()
         except TimeoutError:
-            if time.time() - os.stat(f"{d}/ready").st_mtime > IDLE and not os.path.exists(f"{d}/vnc.sock"):
-                subprocess.run([f"{BIN}/swaymsg", "exit"])
+            if time.time() - os.stat(f"{d}/ready").st_mtime > IDLE and not glob.glob(f"{d}/vnc-*.sock"):
                 return
             continue
-        with conn:
+        with conn, contextlib.suppress(OSError):  # the caller may be gone before the answer
+            conn.settimeout(10)
             try:
                 p.handle(*json.loads(conn.makefile().readline()))
                 conn.sendall(b"ok\n")
-            except Exception as e:
-                conn.sendall(f"{e}\n".encode())
+            except (ValueError, TypeError, KeyError, struct.error) as e:
+                conn.sendall(f"{type(e).__name__}: {e}\n".encode())
 
 
 def app_env(n):
-    """The environment of an app on the screen: the caller's, without its desktop."""
+    """The environment of an app on the screen: the caller's, without its desktop and agent session."""
     d = folder(n)
+    drop = re.compile(r"CLAUDE|CODEX_|OPENCODE|T3CODE_|HYPRLAND_|GIO_LAUNCHED|CHROME_DESKTOP$|XDG_(SEAT|VTNR|SESSION_ID)$|INVOCATION_ID$")
     env = {k: v for k, v in os.environ.items()
-           if re.match(r"(LANG|LC_|TERM|PATH$|HOME$|USER$|XDG_(CONFIG|DATA|CACHE|STATE)_|NIX|GTK|QT_(PLUGIN|QPA_PLATFORMTHEME)|XCURSOR)", k)}
+           if re.fullmatch(r"[A-Za-z_]\w*", k) and not drop.match(k) and not re.search(r"[\x00-\x08\x0b-\x1f]", v)}
     s = screen_env(n)
     return {**env, **gpu_env(gpu(n)), "XDG_RUNTIME_DIR": d, "WAYLAND_DISPLAY": s["WAYLAND_DISPLAY"], "DISPLAY": s["DISPLAY"],
             "DBUS_SESSION_BUS_ADDRESS": s["AGENT_SCREEN_BUS"], "XDG_SESSION_TYPE": "wayland",
@@ -286,16 +317,52 @@ def view(n):
     d = folder(n)
     if not os.path.exists(f"{d}/ready"):
         sys.exit(f"agent-screen: no screen called {n}")
-    if not os.path.exists(f"{d}/vnc.sock"):  # only runs while somebody watches
-        unit(n, "-vnc", f"{BIN}/wayvnc", "-u", f"{d}/vnc.sock",
-             props=[f"ExecStopPost=-{BIN}/rm -f {d}/vnc.sock"],
-             env={"XDG_RUNTIME_DIR": d, "WAYLAND_DISPLAY": screen_env(n)["WAYLAND_DISPLAY"], **gpu_env(gpu(n))})
+    me = secrets.token_hex(4)
+    vnc = f"{d}/vnc-{me}.sock"  # the server only runs while somebody watches, and one per viewer
+    stop_on_signals()
+    try:
+        started(unit(n, f"-vnc-{me}", f"{BIN}/wayvnc", "-S", f"{d}/vncctl-{me}", "-u", vnc,
+                     props=[f"ExecStopPost=-{BIN}/rm -f {vnc} {d}/vncctl-{me}"],
+                     env={"XDG_RUNTIME_DIR": d, "WAYLAND_DISPLAY": screen_env(n)["WAYLAND_DISPLAY"], **gpu_env(gpu(n))}))
         for _ in range(100):
-            if os.path.exists(f"{d}/vnc.sock"):
+            if os.path.exists(vnc):
                 break
             time.sleep(0.05)
-    subprocess.run([f"{BIN}/vncviewer", "-ViewOnly", "-SecurityTypes=None", f"{d}/vnc.sock"])
-    subprocess.run([f"{BIN}/systemctl", "--user", "stop", f"agentscreen-{n}-vnc"])
+        subprocess.run([f"{BIN}/vncviewer", "-ViewOnly", "-SecurityTypes=None", vnc])
+    finally:
+        stop(f"agentscreen-{n}-vnc-{me}")
+
+
+def stop(u):
+    subprocess.run([f"{BIN}/systemctl", "--user", "stop", u], stderr=subprocess.DEVNULL)
+
+
+def stop_on_signals():
+    """Turns a cancelled command into an exit that runs `finally`."""
+    for s in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(s, lambda number, _: sys.exit(128 + number))
+
+
+def launch(n, wait, cmd, *args):
+    path = shutil.which(cmd) or sys.exit(f"agent-screen: {cmd} not found")
+    # The real path, because the agent's PATH can name folders that exist only inside T3 Code's
+    # sandbox. The name stays: coreutils and Python virtualenvs look at it.
+    argv = [f"{BIN}/bash", "-c", 'exec -a "$0" "$@"', os.path.abspath(path), os.path.realpath(path), *args]
+    suffix = f"-app-{secrets.token_hex(4)}"
+    kw = {"env": app_env(n), "cwd": os.getcwd()}
+    if not wait:
+        started(unit(n, suffix, *argv, props=["ExitType=cgroup"], **kw))
+        return print(f"started. Its output: journalctl --user -u agentscreen-{n}{suffix}")
+    stop_on_signals()
+    try:
+        process = unit(n, suffix, *argv, options=["--pipe", "--wait"], **kw)
+        while True:
+            try:
+                sys.exit(process.wait(60))
+            except subprocess.TimeoutExpired:
+                os.utime(f"{folder(n)}/ready")  # in use for as long as it runs
+    finally:
+        stop(f"agentscreen-{n}{suffix}")
 
 
 def main():
@@ -318,17 +385,15 @@ def main():
         return view(a[0] if a else next(iter(recent()), None) or sys.exit("agent-screen: no screens are open"))
     n = name()
     if cmd == "down":
-        return down(n)
-    up(n)
+        with lock():
+            return down(n)
+    if up(n) and cmd not in ("up", "env", "run", "exec"):
+        print("agent-screen: this is a new, empty screen. Apps you opened before closed with the old one.", file=sys.stderr)
     if cmd in ("up", "env"):
         s = screen_env(n)
         print(*(f"export {k}={s[k]}" for k in ("WAYLAND_DISPLAY", "DISPLAY", "SWAYSOCK")), sep="\n")
     elif cmd in ("run", "exec"):
-        # A full path: the agent's PATH can name folders that exist only inside T3 Code's sandbox.
-        a[0] = os.path.realpath(shutil.which(a[0]) or sys.exit(f"agent-screen: {a[0]} not found"))
-        code = unit(n, f"-app-{secrets.token_hex(4)}", *a, props=["ExitType=cgroup"] if cmd == "run" else [],
-             env=app_env(n), cwd=os.getcwd(), options=["--pipe", "--wait"] if cmd == "exec" else [])
-        sys.exit(code)
+        launch(n, cmd == "exec", *a)
     elif cmd == "shot":
         client(n, "grim", a[0])
     elif cmd in ("click", "move", "scroll"):

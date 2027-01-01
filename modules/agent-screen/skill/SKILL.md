@@ -26,10 +26,13 @@ agent-screen down                    # close the screen and every app on it
 - Start apps with `run`, not by exporting display variables.
 - Give browsers a fresh `--user-data-dir`. With the person's own profile, the
   window can open in their running browser instead.
-- Run `agent-screen down` when you finish. An unused screen closes by itself after 30 minutes.
+- Run `agent-screen down` when you finish. An unused screen closes by itself after 30 minutes,
+  with its apps.
 - Apps on one screen share 4 GB of memory. One that disappears may have hit that.
-- It uses the NVIDIA card on the charger and AMD on battery. Put
-  `AGENT_SCREEN_GPU=nvidia` or `=amd` before the command that starts the screen to choose.
+- No window after `run`? Start the same command with `exec` to see its output
+  and exit code. `run` also prints where the output goes.
+- It uses the NVIDIA card on the charger and AMD on battery. To choose, run
+  `AGENT_SCREEN_GPU=nvidia agent-screen up` (or `amd`) before opening anything.
 - "no agent session in the environment": put `AGENT_SCREEN=some-name` before every command.
 - "Operation not permitted" means your sandbox blocks the screen's socket.
   Ask to run the command outside the sandbox.
