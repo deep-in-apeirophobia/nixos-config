@@ -30,6 +30,7 @@
     ../modules/media/common.nix
 
     ../modules/dev/default.nix
+    ../modules/agent-screen
 
 		../modules/gaming.nix
   ];

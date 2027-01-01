@@ -47,6 +47,17 @@
 		"bruno"
 	];
 
+	# Agents that start without the real display, so the apps they open don't
+	# land on the desktop. They use `agent-screen` instead (../agent-screen);
+	# `agent-screen real CMD` is the deliberate way back. Only the agents
+	# themselves: T3 Code and the editors above need the display.
+	hideDisplayPackages = [
+		"claude-code"
+		"codex"
+		"opencode"
+		"pi-coding-agent"
+	];
+
 	# Names `agent-proxy set` accepts in place of a URL.
 	presets = {
 		throne = "http://127.0.0.1:2080";

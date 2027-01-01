@@ -81,7 +81,13 @@ in
 	# hiPrio wins the bin/ collisions with PKG itself in the same profile, so
 	# nothing else in the config has to change. `agent-proxy doctor` finds
 	# the wrappers by the -via-agent-net name.
-	wrapPackage = pkg: lib.hiPrio (pkgs.runCommand "${lib.getName pkg}-via-agent-net" { } ''
+	#
+	# Agents in hideDisplayPackages also lose the real display. The session
+	# IDs go too: an agent started by another one gets its own screen.
+	wrapPackage = pkg: let
+		hide = lib.optionalString (builtins.elem (lib.getName pkg) settings.hideDisplayPackages)
+			"${pkgs.coreutils}/bin/env -u DISPLAY -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u HYPRLAND_CMD -u CODEX_THREAD_ID -u OPENCODE_SESSION_ID ";
+	in lib.hiPrio (pkgs.runCommand "${lib.getName pkg}-via-agent-net" { } ''
 		mkdir -p $out/bin
 		for exe in ${lib.getBin pkg}/bin/*; do
 			name=''${exe##*/}
@@ -89,8 +95,8 @@ in
 			if [[ $name == .* || -d $exe || ! -x $exe ]]; then
 				continue
 			fi
-			printf '#!%s\nexec %s %s "$@"\n' \
-				${pkgs.runtimeShell} ${lib.getExe agentNet} "$exe" > "$out/bin/$name"
+			printf '#!%s\nexec %s %s%s "$@"\n' \
+				${pkgs.runtimeShell} ${lib.getExe agentNet} "${hide}" "$exe" > "$out/bin/$name"
 			chmod +x "$out/bin/$name"
 		done
 	'');
