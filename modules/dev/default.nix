@@ -2,6 +2,7 @@
 {
 	imports = [
 		./ai.nix
+		./ap.nix
 		./cpp.nix
 		./hardware.nix
 		./go.nix
@@ -26,6 +27,7 @@
 		# helm
 		doctl
 		ansible
+		shellcheck
 
 		(wrapHelm kubernetes-helm {
         plugins = with pkgs.kubernetes-helmPlugins; [

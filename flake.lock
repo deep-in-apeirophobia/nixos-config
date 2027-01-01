@@ -612,6 +612,7 @@
         "nixos-generators": "nixos-generators",
         "nixpkgs": "nixpkgs_5",
         "nvim-config": "nvim-config",
+        "silkroad": "silkroad",
         "tmux-config": "tmux-config",
         "waybar": "waybar",
         "zen-browser": "zen-browser"
@@ -630,6 +631,26 @@
       "original": {
         "owner": "debug-ito",
         "repo": "rotate-text.el",
+        "type": "github"
+      }
+    },
+    "silkroad": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798664046,
+        "narHash": "sha256-d8jFHc8efVPPH6qjDaZhI5qYy0GixftXjlOf6l1bvcw=",
+        "owner": "deep-in-apeirophobia",
+        "repo": "silkroad",
+        "rev": "bb85de0ea1b7e464871575152c8042957aa45d79",
+        "type": "github"
+      },
+      "original": {
+        "owner": "deep-in-apeirophobia",
+        "repo": "silkroad",
         "type": "github"
       }
     },
