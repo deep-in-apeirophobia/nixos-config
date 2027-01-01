@@ -13,6 +13,7 @@
 		./services/udisks2.nix
 
 		./services/tailscale.nix
+		./modules/zswap.nix
 	];
 
 	nix.settings = {
