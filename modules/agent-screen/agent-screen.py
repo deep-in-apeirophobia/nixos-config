@@ -27,7 +27,7 @@ ROOT = f"{RUN}/agent-screens"
 IDLE = int(os.environ.get("AGENT_SCREEN_IDLE", 1800))
 SIZE = (1440, 900)
 REAL = ["DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "HYPRLAND_CMD"]
-SESSION = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]
+SESSION = {"XDG_RUNTIME_DIR": RUN, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={RUN}/bus"}
 GL = "/run/opengl-driver/share"
 AMD = {  # Mesa only. Loading NVIDIA's EGL would wake the discrete GPU for each screen.
     "__EGL_VENDOR_LIBRARY_FILENAMES": f"{GL}/glvnd/egl_vendor.d/50_mesa.json",
@@ -99,10 +99,9 @@ def alive(n):
 def unit(n, suffix, *argv, env, props=(), cwd=None, options=()):
     """Starts a unit, and returns the systemd-run process."""
     if suffix != ".service":  # goes when the compositor does, however that ends
-        props = [*props, f"BindsTo=agentscreen-{n}.service", f"After=agentscreen-{n}.service"]
+        props = [*props, f"BindsTo=agentscreen-{n}.service", f"After=agentscreen-{n}.service", "TimeoutStopSec=10"]
     # systemd-run copies the values from its own environment, which keeps them out of `ps`.
     # It needs the real session itself, so those two are spelled out.
-    session = {k: v for k, v in os.environ.items() if k in SESSION}
     return subprocess.Popen(
         [f"{BIN}/systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no",
          f"--unit=agentscreen-{n}{suffix}", f"--slice={'agentscreenapps' if '-app-' in suffix else 'agentscreen'}-{n}.slice",
@@ -110,7 +109,7 @@ def unit(n, suffix, *argv, env, props=(), cwd=None, options=()):
          *[x for p in props for x in ("-p", p)],
          *[x for k, v in env.items() for x in ("-E", f"{k}={v}" if k in SESSION else k)],
          *([f"--working-directory={cwd}"] if cwd else []), *options,
-         "--", AGENT_NET, *argv], env={**env, **session})
+         "--", AGENT_NET, *argv], env={**env, **SESSION})
 
 
 def started(process):
@@ -119,18 +118,18 @@ def started(process):
 
 
 @contextlib.contextmanager
-def lock():
+def lock(n):
     """Agents run commands in parallel, and only one of them may start or stop a screen."""
     os.makedirs(ROOT, mode=0o700, exist_ok=True)
-    with open(f"{ROOT}/lock", "w") as f:
+    with open(f"{ROOT}/{n}.lock", "w") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
         yield
 
 
 def up(n):
     """Starts the screen if it is not there, and renews its lease. True if it started one."""
-    want, chosen = wanted_gpu(), "AGENT_SCREEN_GPU" in os.environ
-    with lock():
+    want, chosen = wanted_gpu(), os.environ.get("AGENT_SCREEN_GPU") in GPUS
+    with lock(n):
         if os.path.exists(f"{folder(n)}/ready") and alive(n):
             keep = gpu(n, 1) == want or (gpu(n, 2) == "caller" and not chosen)
             if keep or has_apps(n):  # open apps cannot change GPU, so they keep their screen
@@ -151,6 +150,7 @@ def down(n):
 
 def start(n, card, want, by):
     d = folder(n)
+    down(n)  # a compositor that lost its folder would block the new one
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d, mode=0o700)
     with open(f"{d}/gpu", "w") as f:
@@ -278,13 +278,16 @@ def serve(d):
     server.bind(f"{d}/input.sock")
     server.listen()
     open(f"{d}/ready", "w").close()
+    lease = used = None
     while True:
+        if lease != (lease := os.stat(f"{d}/ready").st_mtime):
+            used = time.monotonic()  # not the file's time: the clock runs on while the laptop sleeps
+        if time.monotonic() - used > IDLE and not glob.glob(f"{d}/vnc-*.sock"):
+            return
         server.settimeout(min(30, IDLE / 4))
         try:
             conn, _ = server.accept()
         except TimeoutError:
-            if time.time() - os.stat(f"{d}/ready").st_mtime > IDLE and not glob.glob(f"{d}/vnc-*.sock"):
-                return
             continue
         with conn, contextlib.suppress(OSError):  # the caller may be gone before the answer
             conn.settimeout(10)
@@ -300,7 +303,7 @@ def app_env(n):
     d = folder(n)
     drop = re.compile(r"CLAUDE|CODEX_|OPENCODE|T3CODE_|HYPRLAND_|GIO_LAUNCHED|CHROME_DESKTOP$|XDG_(SEAT|VTNR|SESSION_ID)$|INVOCATION_ID$")
     env = {k: v for k, v in os.environ.items()
-           if re.fullmatch(r"[A-Za-z_]\w*", k) and not drop.match(k) and not re.search(r"[\x00-\x08\x0b-\x1f]", v)}
+           if re.fullmatch(r"[A-Za-z_]\w*", k) and not drop.match(k) and not re.search(r"[\x00-\x08\x0b-\x1f\udc80-\udcff]", v)}
     s = screen_env(n)
     return {**env, **gpu_env(gpu(n)), "XDG_RUNTIME_DIR": d, "WAYLAND_DISPLAY": s["WAYLAND_DISPLAY"], "DISPLAY": s["DISPLAY"],
             "DBUS_SESSION_BUS_ADDRESS": s["AGENT_SCREEN_BUS"], "XDG_SESSION_TYPE": "wayland",
@@ -369,6 +372,7 @@ def main():
     cmd, *a = sys.argv[1:] or ["help"]
     if cmd == "helper":
         return helper()
+    os.environ.update(SESSION)  # the caller can be an app on a screen, which has the screen's
     if cmd in ("help", "-h", "--help"):
         return print(__doc__)
     if cmd == "list":
@@ -385,7 +389,7 @@ def main():
         return view(a[0] if a else next(iter(recent()), None) or sys.exit("agent-screen: no screens are open"))
     n = name()
     if cmd == "down":
-        with lock():
+        with lock(n):
             return down(n)
     if up(n) and cmd not in ("up", "env", "run", "exec"):
         print("agent-screen: this is a new, empty screen. Apps you opened before closed with the old one.", file=sys.stderr)
