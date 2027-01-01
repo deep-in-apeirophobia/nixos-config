@@ -6,6 +6,7 @@
 		./hardware-configuration.nix
 		./modules/proxychains.nix
 		./modules/agent-proxy
+		./modules/happ.nix
 
 		# ./modules/gaming.nix
 
@@ -13,6 +14,7 @@
 		./services/udisks2.nix
 
 		./services/tailscale.nix
+		./modules/zswap.nix
 	];
 
 	nix.settings = {
@@ -277,7 +279,6 @@
 		virtiofsd
 		libvirt
 		dnsmasq
-		bridge-utils
 
 		vlc
 

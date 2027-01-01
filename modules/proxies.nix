@@ -13,6 +13,8 @@
 		xray
 		wireguard-tools
 		proton-vpn
+		# Its root daemon is in happ.nix, imported from configuration.nix.
+		(callPackage ../pkgs/happ.nix { })
 	];
 
 	xdg.dataFile = {
