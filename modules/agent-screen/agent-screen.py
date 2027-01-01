@@ -74,6 +74,12 @@ def gpu(n, field=0):
         return f.read().split()[field]
 
 
+def record_gpu(n, *fields):
+    with open(f"{folder(n)}/gpu.new", "w") as f:
+        f.write(" ".join(fields))
+    os.replace(f"{folder(n)}/gpu.new", f"{folder(n)}/gpu")  # other commands may be reading it
+
+
 def has_apps(n):
     units = subprocess.run([f"{BIN}/systemctl", "--user", "list-units", "--plain", "--no-legend", f"agentscreen-{n}-app-*", f"agentscreen-{n}-vnc*"],
                            capture_output=True, text=True).stdout.strip()
@@ -133,6 +139,8 @@ def up(n):
         if os.path.exists(f"{folder(n)}/ready") and alive(n):
             keep = gpu(n, 1) == want or (gpu(n, 2) == "caller" and not chosen)
             if keep or has_apps(n):  # open apps cannot change GPU, so they keep their screen
+                if chosen and gpu(n, 1) == want:
+                    record_gpu(n, gpu(n), want, "caller")
                 os.utime(f"{folder(n)}/ready")
                 return False
             down(n)
@@ -153,8 +161,7 @@ def start(n, card, want, by):
     down(n)  # a compositor that lost its folder would block the new one
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d, mode=0o700)
-    with open(f"{d}/gpu", "w") as f:
-        f.write(f"{card} {want} {by}")
+    record_gpu(n, card, want, by)
     with open(f"{d}/cwd", "w") as f:
         f.write(os.getcwd())
     started(unit(n, ".service", f"{BIN}/dbus-run-session", f"--config-file={BUS_CONF}", "--", f"{BIN}/sway",
@@ -368,6 +375,14 @@ def launch(n, wait, cmd, *args):
         stop(f"agentscreen-{n}{suffix}")
 
 
+ANY = 10**6
+ARGUMENTS = {  # the fewest and the most each command takes
+    "up": (0, 0), "down": (0, 0), "list": (0, 0), "env": (0, 0), "windows": (0, 0), "view": (0, 1),
+    "run": (1, ANY), "exec": (1, ANY), "real": (1, ANY), "shot": (1, 1),
+    "click": (2, 4), "move": (2, 2), "scroll": (3, 4), "type": (1, ANY), "key": (1, 1),
+}
+
+
 def main():
     cmd, *a = sys.argv[1:] or ["help"]
     if cmd == "helper":
@@ -375,6 +390,9 @@ def main():
     os.environ.update(SESSION)  # the caller can be an app on a screen, which has the screen's
     if cmd in ("help", "-h", "--help"):
         return print(__doc__)
+    fewest, most = ARGUMENTS.get(cmd) or sys.exit(f"agent-screen: no command called {cmd}\n{__doc__}")
+    if not fewest <= len(a) <= most:
+        sys.exit(f"agent-screen: wrong number of arguments for {cmd}\n{__doc__}")
     if cmd == "list":
         for n in recent():
             d = folder(n)
@@ -403,7 +421,7 @@ def main():
     elif cmd in ("click", "move", "scroll"):
         pointer(n, cmd, *a)
     elif cmd == "type":
-        client(n, "wtype", "--", a[0])
+        client(n, "wtype", "--", " ".join(a))
     elif cmd == "key":
         *mods, k = a[0].split("+")
         client(n, "wtype", *[x for m in mods for x in ("-M", m)], "-k", k)
@@ -411,8 +429,6 @@ def main():
         for w in windows(n):
             app = w.get("app_id") or "x11:" + (w.get("window_properties") or {}).get("class", "?")
             print(w["pid"], app, repr(w["name"]), *w["rect"].values())
-    else:
-        sys.exit(__doc__)
 
 
 main()
