@@ -11,6 +11,12 @@ let
 	
   prefs = {
     # Check these out at about:config
+
+    # Unload background tabs while less than 15% of RAM is available. Firefox
+    # turns this off on Linux, so idle tabs only ever got swapped out. Tabs used
+    # in the last 10 minutes, playing media or in a call are left alone.
+    "browser.tabs.unloadOnLowMemory" = true;
+    "browser.low_commit_space_threshold_percent" = 15;
   };
 
 	zenExtensions = [
